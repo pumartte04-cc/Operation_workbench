@@ -1,0 +1,11 @@
+{
+  "name": "sunhwa-operation",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Sunhwa 每日运营内容工作台：素材库、每日生成、内容日历、配图卡",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  }
+}
