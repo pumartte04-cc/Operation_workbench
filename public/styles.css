@@ -837,3 +837,29 @@ a.hot-title:hover { color: var(--accent-text); text-decoration: underline; text-
   *, *::before, *::after { animation-duration: 0.001ms !important; animation-iteration-count: 1 !important; transition-duration: 0.001ms !important; }
   .item-card:hover, .cal-row:hover, .btn:hover:not(:disabled) { transform: none; }
 }
+
+/* 首次使用引导 & AI 生成人设 */
+.onboard-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+.onboard-step { display: flex; gap: 14px; padding: 20px; align-items: flex-start; }
+.onboard-num { width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-family: var(--mono); font-size: 13px; font-weight: 700; background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); flex: 0 0 auto; }
+.onboard-step.done .onboard-num { background: var(--green-soft); border-color: transparent; color: var(--green); }
+.onboard-step.current .onboard-num { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
+.onboard-step.muted { opacity: 0.72; }
+.onboard-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.onboard-title { font-family: var(--font-display); font-weight: 700; font-size: 16px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.onboard-desc { font-size: 13.5px; color: var(--ink-2); line-height: 1.65; }
+.onboard-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.onboard-note { margin-top: 16px; font-size: 12.5px; color: var(--muted); line-height: 1.6; }
+.onboard-next { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 20px; margin-bottom: 18px; border-color: var(--accent-ring); background: var(--accent-soft); }
+.onboard-next strong { display: block; font-size: 14.5px; margin-bottom: 2px; }
+.onboard-empty { padding: 12px 20px 20px; }
+.ai-gen-box { border: 1px solid var(--line); background: var(--panel-2); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 18px; }
+.ai-gen-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.ai-gen-head strong { font-size: 14px; }
+.ai-gen-box .field { margin-bottom: 10px; }
+.ai-gen-actions { display: flex; align-items: center; gap: 10px; margin-top: 2px; }
+.req { color: var(--red); }
+@media (max-width: 900px) {
+  .onboard-grid { grid-template-columns: 1fr; }
+  .onboard-next { flex-direction: column; align-items: flex-start; }
+}

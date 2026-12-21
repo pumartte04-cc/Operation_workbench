@@ -184,6 +184,28 @@ async function handleApi(req, res, url) {
   if (pathname === '/api/brands' && method === 'GET') {
     return sendJson(res, 200, { brands: db.getBrands() });
   }
+  if (pathname === '/api/brands/generate' && method === 'POST') {
+    const body = await readJson(req);
+    const input = {
+      name: String(body.name || '').trim(),
+      handle: String(body.handle || '').trim(),
+      website: String(body.website || '').trim(),
+      language: body.language === 'en' ? 'en' : 'zh',
+      platforms: Array.isArray(body.platforms) ? body.platforms.filter((p) => ai.PLATFORM_LABELS[p]) : [],
+      business: String(body.business || '').trim().slice(0, 2000),
+      audience: String(body.audience || '').trim().slice(0, 800),
+      tone: String(body.tone || '').trim().slice(0, 800),
+      goal: String(body.goal || '').trim().slice(0, 500)
+    };
+    if (!input.business) return sendJson(res, 400, { error: '请先描述一下你的业务或账号方向' });
+    if (!input.platforms.length) return sendJson(res, 400, { error: '请至少选择一个发布平台' });
+    try {
+      const brand = await ai.generateBrand(input);
+      return sendJson(res, 200, { brand });
+    } catch (e) {
+      return sendJson(res, 502, { error: e.message || '生成人设失败' });
+    }
+  }
   if (pathname === '/api/brands' && method === 'POST') {
     const body = await readJson(req);
     if (!String(body.name || '').trim()) return sendJson(res, 400, { error: '请填写账号名称' });

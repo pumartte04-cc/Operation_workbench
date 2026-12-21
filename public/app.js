@@ -553,11 +553,11 @@ async function init() {
     document.getElementById('main').innerHTML = `<div class="error-box">无法连接服务：${esc(e.message)}</div>`;
     return;
   }
-  const first = state.brands[0] || { id: 'xiaohongshu', platforms: ['xiaohongshu'] };
+  const first = state.brands[0];
   state.today = {
     date: localDate(),
-    brandId: first.id,
-    platforms: [...(first.platforms || [])],
+    brandId: first?.id || '',
+    platforms: first ? [...(first.platforms || [])] : [],
     brief: '',
     itemIds: new Set(),
     count: 1,
@@ -599,6 +599,11 @@ async function render() {
   renderAiStatus();
   const main = document.getElementById('main');
   try {
+    if (!state.brands.length && route !== 'settings' && route !== 'brands') {
+      await viewOnboarding(main);
+      refreshLiveClocks();
+      return;
+    }
     if (route === 'today') await viewToday(main);
     else if (route === 'plan') await viewPlan(main);
     else if (route === 'hot') await viewHot(main);
@@ -635,6 +640,60 @@ function renderAiStatus() {
       location.hash = '#/settings';
     }
   };
+}
+
+/* ---------------- 首次使用引导（没有人设时） ---------------- */
+
+function aiConfigured() {
+  const s = state.settings || {};
+  return !!(s.hasApiKey && s.baseUrl && s.model);
+}
+
+async function viewOnboarding(main) {
+  const aiOn = aiConfigured();
+  main.innerHTML = `
+  <div class="page-head">
+    <div>
+      <h1>开始使用</h1>
+      <p class="sub">先接入 AI，再创建属于你的账号人设，然后就可以开始每日内容产出。</p>
+    </div>
+  </div>
+  <div class="onboard-grid">
+    <section class="card onboard-step ${aiOn ? 'done' : ''}">
+      <div class="onboard-num">${aiOn ? '✓' : '1'}</div>
+      <div class="onboard-body">
+        <div class="onboard-title">接入 AI 接口 <span class="badge ${aiOn ? 'green' : ''}">${aiOn ? '已连接' : '未配置'}</span></div>
+        <div class="onboard-desc">填写 OpenAI 兼容的接口地址、模型和 API Key。Key 只保存在本机 data/settings.json，不会上传到 GitHub。</div>
+        <button class="btn ${aiOn ? 'btn-ghost' : 'btn-primary'}" id="ob-settings" type="button">${aiOn ? '查看 AI 设置' : '去设置 AI 接口'}</button>
+      </div>
+    </section>
+    <section class="card onboard-step ${aiOn ? 'current' : ''}">
+      <div class="onboard-num">2</div>
+      <div class="onboard-body">
+        <div class="onboard-title">创建品牌人设</div>
+        <div class="onboard-desc">告诉工作台这个账号是谁、面向谁、用什么语气说话。可以自己填写，也可以接入 AI 后让 AI 根据你的业务一键生成完整人设，再修改保存。</div>
+        <div class="onboard-actions">
+          <button class="btn btn-primary" id="ob-brand" type="button">创建品牌人设</button>
+          <button class="btn btn-ghost" id="ob-manual" type="button">手动填写</button>
+        </div>
+        <div class="hint">${aiOn ? 'AI 会生成人设、受众、语气、内容栏目、CTA 和语气样例，生成后你可以逐项检查修改。' : '还没接入 AI：可以先手动创建；接入 AI 后也可以让 AI 帮你生成人设。'}</div>
+      </div>
+    </section>
+    <section class="card onboard-step muted">
+      <div class="onboard-num">3</div>
+      <div class="onboard-body">
+        <div class="onboard-title">开始今日产出</div>
+        <div class="onboard-desc">创建人设后，在「今日产出」写下今天做了什么，就能生成小红书 / Instagram / X / TikTok 的文案与配图卡。</div>
+        <span class="badge">创建人设后开启</span>
+      </div>
+    </section>
+  </div>
+  <div class="onboard-note">所有人设、素材、内容和配置都只保存在本机的 data/ 目录；代码仓库不包含任何人设数据，每个人接入 AI 后创建自己的账号人设。</div>`;
+  main.querySelector('#ob-settings')?.addEventListener('click', () => {
+    location.hash = '#/settings';
+  });
+  main.querySelector('#ob-brand')?.addEventListener('click', () => openBrandAddModal({ focusAi: true }));
+  main.querySelector('#ob-manual')?.addEventListener('click', () => openBrandAddModal({}));
 }
 
 /* ---------------- 今日产出 ---------------- */
@@ -831,6 +890,7 @@ function todayPlanHtml(plans) {
 async function viewToday(main) {
   const t = state.today;
   const brand = state.brands.find((b) => b.id === t.brandId) || state.brands[0];
+  if (!brand) return viewOnboarding(main);
   const [{ posts }, { items }, { plans: todayPlan }] = await Promise.all([
     api(`/api/posts?date=${encodeURIComponent(t.date)}`),
     api(`/api/items?brand=${encodeURIComponent(t.brandId)}`),
@@ -2380,11 +2440,17 @@ async function refreshHotUI() {
 }
 
 function useHotTopic(t) {
+  if (!state.brands.length) {
+    toast('请先创建品牌人设，再使用热点生成内容', 'err');
+    location.hash = '#/brands';
+    return;
+  }
   const brand = hotBrandFor(t.lang);
   const zh = brand ? brand.language !== 'en' : t.lang !== 'en';
+  const brandName = brand?.name || 'my brand';
   const brief = zh
     ? `热点选题：${t.title}\n来源：${t.source}${t.summary ? '\n背景：' + t.summary : ''}\n请结合我的品牌人设和业务，从一个具体、平易近人的角度切入这条热点，输出今天的内容。`
-    : `Trending topic: ${t.title}\nSource: ${t.source}${t.summary ? '\nContext: ' + t.summary : ''}\nPlease connect this topic to TourEaster from a practical, approachable angle.`;
+    : `Trending topic: ${t.title}\nSource: ${t.source}${t.summary ? '\nContext: ' + t.summary : ''}\nPlease connect this topic to ${brandName} from a practical, approachable angle.`;
   const ts = state.today;
   ts.date = localDate();
   if (brand) {
@@ -2910,7 +2976,31 @@ let brandEditId = null;
 async function viewBrands(main) {
   const id = brandEditId || state.brands[0]?.id;
   const b = state.brands.find((x) => x.id === id) || state.brands[0];
-  if (!b) return;
+  if (!b) {
+    const aiOn = aiConfigured();
+    main.innerHTML = `
+    <div class="page-head">
+      <div>
+        <h1>品牌人设</h1>
+        <p class="sub">写清楚账号是谁、怎么说话、发什么栏目——生成内容时会严格参考这里。</p>
+      </div>
+    </div>
+    <div class="card onboard-empty">
+      <div class="empty">
+        <div class="empty-ic">✦</div>
+        <div class="empty-title">还没有品牌人设</div>
+        <div>先创建第一个账号人设。${aiOn ? '让 AI 根据你的业务一键生成，或者手动填写都可以。' : '接入 AI 后可以让 AI 一键生成完整人设，也可以先手动填写。'}</div>
+        <div class="onboard-actions" style="justify-content:center;margin-top:18px">
+          <button class="btn btn-primary" id="bf-empty-ai" type="button">✨ AI 帮我生成人设</button>
+          <button class="btn btn-ghost" id="bf-empty-add" type="button">手动填写</button>
+          ${aiOn ? '' : '<a class="btn btn-ghost" href="#/settings">先接入 AI</a>'}
+        </div>
+      </div>
+    </div>`;
+    main.querySelector('#bf-empty-ai')?.addEventListener('click', () => openBrandAddModal({ focusAi: true }));
+    main.querySelector('#bf-empty-add')?.addEventListener('click', () => openBrandAddModal({}));
+    return;
+  }
   brandEditId = b.id;
   const c = b.colors || { bg: '#FBF4EE', ink: '#2B211B', accent: '#C96F5B', soft: '#EAD9CD' };
 
@@ -3066,14 +3156,36 @@ async function viewBrands(main) {
   });
 }
 
-function openBrandAddModal() {
+function openBrandAddModal(opts = {}) {
+  const aiOn = aiConfigured();
+  let aiColors = null;
   const backdrop = openModal(`
   <div class="modal-backdrop">
-    <div class="modal" style="max-width:620px">
-      <div class="modal-head"><h2>新增账号</h2><button class="modal-close" type="button">✕</button></div>
+    <div class="modal" style="max-width:680px">
+      <div class="modal-head"><h2>新增账号人设</h2><button class="modal-close" type="button">✕</button></div>
       <div class="modal-form">
+        <div class="ai-gen-box">
+          <div class="ai-gen-head">
+            <strong>✨ AI 帮我生成人设</strong>
+            <span class="hint">${aiOn ? '描述你的业务方向，AI 会补全人设、受众、语气、栏目、CTA 和语气样例。' : '还没有配置 AI 接口。'}</span>
+          </div>
+          ${
+            aiOn
+              ? `<div class="field"><label>你的业务 / 账号是做什么的 <span class="req">*</span></label><textarea class="textarea" id="ba-gen-business" rows="3" placeholder="例如：做独立站搭建、企业官网和 SEO/GEO 优化，主要帮外贸和出海品牌获客；同时分享女性创业日常。"></textarea></div>
+                <div class="form-grid">
+                  <div class="field"><label>目标受众（可选）</label><input class="input" id="ba-gen-audience" placeholder="例如：想做独立站和出海生意的女生、外贸老板"></div>
+                  <div class="field"><label>语气偏好（可选）</label><input class="input" id="ba-gen-tone" placeholder="例如：平易近人、真诚、像朋友聊天"></div>
+                </div>
+                <div class="field"><label>转化目标 / 希望引导用户做什么（可选）</label><input class="input" id="ba-gen-goal" placeholder="例如：私信咨询独立站诊断、访问网站"></div>
+                <div class="ai-gen-actions">
+                  <button class="btn btn-ghost" id="ba-ai-gen" type="button">✨ 生成人设</button>
+                  <span class="hint" id="ba-ai-status"></span>
+                </div>`
+              : `<div class="hint">先到 <a href="#/settings" data-close>设置</a> 接入 AI 接口，就可以让 AI 帮你生成完整人设；也可以直接在下面手动填写。</div>`
+          }
+        </div>
         <div class="form-grid">
-          <div class="field"><label>账号名称</label><input class="input" id="ba-name" placeholder="例如：小红书 · 另一个账号"></div>
+          <div class="field"><label>账号名称</label><input class="input" id="ba-name" placeholder="例如：小红书 · 我的创业日常"></div>
           <div class="field"><label>账号 ID / Handle</label><input class="input" id="ba-handle" placeholder="@yourhandle"></div>
         </div>
         <div class="form-grid">
@@ -3100,9 +3212,14 @@ function openBrandAddModal() {
           <div class="field"><label>目标受众</label><textarea class="textarea" id="ba-audience" rows="2"></textarea></div>
           <div class="field"><label>语气风格</label><textarea class="textarea" id="ba-tone" rows="2"></textarea></div>
         </div>
+        <div class="form-grid">
+          <div class="field"><label>必须做到（每行一条）</label><textarea class="textarea" id="ba-dos" rows="4" placeholder="用第一人称讲故事&#10;多写具体细节"></textarea></div>
+          <div class="field"><label>绝对避免（每行一条）</label><textarea class="textarea" id="ba-donts" rows="4" placeholder="不要硬广&#10;不要夸大承诺"></textarea></div>
+        </div>
         <div class="field"><label>内容栏目（每行一条，格式：名称：描述）</label><textarea class="textarea" id="ba-pillars" rows="3" placeholder="日常分享：分享真实的工作与生活"></textarea></div>
         <div class="field"><label>转化引导 CTA</label><input class="input" id="ba-cta"></div>
-        <div class="hint">创建后可以在本页继续完善「必须做到 / 绝对避免 / 语气样例 / 配图配色」等设置。</div>
+        <div class="field"><label>语气参考样例（贴一段你最满意的历史内容）</label><textarea class="textarea" id="ba-sample" rows="3"></textarea></div>
+        <div class="hint">创建后可以在「品牌人设」页继续完善配图配色等设置。</div>
         <div class="modal-actions">
           <button class="btn btn-ghost" data-close type="button">取消</button>
           <button class="btn btn-primary" id="ba-save" type="button">创建账号</button>
@@ -3111,12 +3228,84 @@ function openBrandAddModal() {
     </div>
   </div>`);
   enhanceSelects(backdrop);
+  const $ = (sel) => backdrop.querySelector(sel);
   backdrop.querySelector('#ba-platforms').addEventListener('change', (e) => {
     const cb = e.target.closest('input[type="checkbox"]');
     if (cb) cb.closest('.chip').classList.toggle('active', cb.checked);
   });
+
+  const aiBtn = backdrop.querySelector('#ba-ai-gen');
+  if (aiBtn) {
+    aiBtn.addEventListener('click', async () => {
+      const business = $('#ba-gen-business').value.trim();
+      if (!business) {
+        toast('先写一下你的业务或账号方向', 'err');
+        $('#ba-gen-business').focus();
+        return;
+      }
+      const platforms = [...backdrop.querySelectorAll('#ba-platforms input:checked')].map((x) => x.value);
+      if (!platforms.length) {
+        toast('请至少选择一个发布平台', 'err');
+        return;
+      }
+      aiBtn.disabled = true;
+      aiBtn.textContent = '正在生成…';
+      const statusEl = $('#ba-ai-status');
+      if (statusEl) statusEl.textContent = '通常需要 15-40 秒';
+      try {
+        const { brand } = await api('/api/brands/generate', {
+          method: 'POST',
+          body: {
+            name: $('#ba-name').value.trim(),
+            handle: $('#ba-handle').value.trim(),
+            website: $('#ba-website').value.trim(),
+            language: $('#ba-language').value,
+            platforms,
+            business,
+            audience: $('#ba-gen-audience').value.trim(),
+            tone: $('#ba-gen-tone').value.trim(),
+            goal: $('#ba-gen-goal').value.trim()
+          }
+        });
+        if (!$('#ba-name').value.trim() && brand.name) $('#ba-name').value = brand.name;
+        if (!$('#ba-handle').value.trim() && brand.handle) $('#ba-handle').value = brand.handle;
+        if (!$('#ba-website').value.trim() && brand.website) $('#ba-website').value = brand.website;
+        if (brand.language && $('#ba-language').value !== brand.language) {
+          $('#ba-language').value = brand.language;
+          $('#ba-language').dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        if (Array.isArray(brand.platforms) && brand.platforms.length) {
+          backdrop.querySelectorAll('#ba-platforms input[type="checkbox"]').forEach((cb) => {
+            cb.checked = brand.platforms.includes(cb.value);
+            cb.closest('.chip')?.classList.toggle('active', cb.checked);
+          });
+        }
+        $('#ba-persona').value = brand.persona || '';
+        $('#ba-audience').value = brand.audience || '';
+        $('#ba-tone').value = brand.tone || '';
+        $('#ba-dos').value = (brand.dos || []).join('\n');
+        $('#ba-donts').value = (brand.donts || []).join('\n');
+        $('#ba-pillars').value = (brand.pillars || []).map((p) => `${p.name}：${p.desc}`).join('\n');
+        $('#ba-cta').value = brand.cta || '';
+        $('#ba-sample').value = brand.sample || '';
+        aiColors = brand.colors || null;
+        toast('人设已生成，检查修改后点「创建账号」');
+      } catch (e) {
+        toast(e.message, 'err');
+      } finally {
+        aiBtn.disabled = false;
+        aiBtn.textContent = '✨ 重新生成';
+        if (statusEl) statusEl.textContent = '';
+      }
+    });
+    if (opts.focusAi) {
+      setTimeout(() => $('#ba-gen-business')?.focus(), 80);
+    }
+  } else if (opts.focusAi) {
+    toast('还没有配置 AI 接口，可以先手动填写，或到「设置」接入 AI', 'err');
+  }
+
   backdrop.querySelector('#ba-save').addEventListener('click', async () => {
-    const $ = (sel) => backdrop.querySelector(sel);
     const name = $('#ba-name').value.trim();
     if (!name) {
       toast('请填写账号名称', 'err');
@@ -3127,35 +3316,47 @@ function openBrandAddModal() {
       toast('请至少选择一个发布平台', 'err');
       return;
     }
-    const pillars = $('#ba-pillars')
-      .value.split('\n')
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .map((line) => {
-        const i = line.search(/[：:]/);
-        return i > 0 ? { name: line.slice(0, i).trim(), desc: line.slice(i + 1).trim() } : { name: line, desc: '' };
-      });
+    const lines = (sel) =>
+      $(sel)
+        .value.split('\n')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const pillars = lines('#ba-pillars').map((line) => {
+      const i = line.search(/[：:]/);
+      return i > 0 ? { name: line.slice(0, i).trim(), desc: line.slice(i + 1).trim() } : { name: line, desc: '' };
+    });
     try {
-      const { brand } = await api('/api/brands', {
-        method: 'POST',
-        body: {
-          name,
-          handle: $('#ba-handle').value.trim(),
-          language: $('#ba-language').value,
-          website: $('#ba-website').value.trim(),
-          platforms,
-          persona: $('#ba-persona').value.trim(),
-          audience: $('#ba-audience').value.trim(),
-          tone: $('#ba-tone').value.trim(),
-          pillars,
-          cta: $('#ba-cta').value.trim()
-        }
-      });
+      const body = {
+        name,
+        handle: $('#ba-handle').value.trim(),
+        language: $('#ba-language').value,
+        website: $('#ba-website').value.trim(),
+        platforms,
+        persona: $('#ba-persona').value.trim(),
+        audience: $('#ba-audience').value.trim(),
+        tone: $('#ba-tone').value.trim(),
+        dos: lines('#ba-dos'),
+        donts: lines('#ba-donts'),
+        pillars,
+        cta: $('#ba-cta').value.trim(),
+        sample: $('#ba-sample').value.trim()
+      };
+      if (aiColors) body.colors = aiColors;
+      const { brand } = await api('/api/brands', { method: 'POST', body });
+      const wasEmpty = state.brands.length === 0;
       state.brands.push(brand);
       brandEditId = brand.id;
       closeModal();
-      toast('账号已创建');
-      render();
+      toast(wasEmpty ? '人设已创建，开始生成今日内容吧' : '账号已创建');
+      if (wasEmpty) {
+        state.today.brandId = brand.id;
+        state.today.platforms = [...(brand.platforms || [])];
+        loadBrief();
+        if (location.hash === '#/today' || !location.hash) render();
+        else location.hash = '#/today';
+      } else {
+        render();
+      }
     } catch (e) {
       toast(e.message, 'err');
     }
@@ -3173,6 +3374,17 @@ async function viewSettings(main) {
       <p class="sub">配置 AI 接口后，工作台会按品牌人设生成每日规划、各平台文案和配图卡文案。</p>
     </div>
   </div>
+  ${
+    !state.brands.length
+      ? `<div class="card onboard-next">
+          <div>
+            <strong>${aiConfigured() ? 'AI 已连接，下一步创建你的品牌人设' : '还没有品牌人设'}</strong>
+            <div class="hint">${aiConfigured() ? '到「品牌人设」描述你的业务，AI 会一键生成完整人设供你修改保存。' : '保存 AI 接口后，即可让 AI 帮你生成人设；也可以手动填写。'}</div>
+          </div>
+          <a class="btn btn-primary" href="#/brands">去创建人设</a>
+        </div>`
+      : ''
+  }
   <div class="card settings-card">
     <div class="field">
       <label>接口地址 Base URL（OpenAI 兼容）</label>
