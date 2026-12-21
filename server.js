@@ -115,6 +115,46 @@ function weekDatesOf(weekStart) {
   return Array.from({ length: 7 }, (_, i) => addDaysStr(s, i));
 }
 
+/* 运行时获取公网 IP（不写入代码仓库），缓存 10 分钟 */
+let publicIpCache = { ip: '', at: 0 };
+async function getPublicIp(force = false) {
+  const now = Date.now();
+  if (!force && publicIpCache.ip && now - publicIpCache.at < 10 * 60 * 1000) return publicIpCache.ip;
+  const providers = [
+    { url: 'https://ip.3322.net', parse: (t) => String(t || '').trim() },
+    { url: 'https://ipv4.icanhazip.com', parse: (t) => String(t || '').trim() },
+    {
+      url: 'https://api.ipify.org?format=json',
+      parse: (t) => {
+        try {
+          return JSON.parse(t).ip || '';
+        } catch {
+          return '';
+        }
+      }
+    },
+    { url: 'https://ipapi.co/ip/', parse: (t) => String(t || '').trim() },
+    { url: 'https://ifconfig.me/ip', parse: (t) => String(t || '').trim() }
+  ];
+  for (const p of providers) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 4500);
+    try {
+      const res = await fetch(p.url, { signal: ctrl.signal, headers: { 'User-Agent': 'curl/8.0' } });
+      if (!res.ok) continue;
+      const ip = String(p.parse(await res.text()) || '').trim();
+      if (/^\d{1,3}(\.\d{1,3}){3}$/.test(ip) && ip.split('.').every((n) => Number(n) <= 255)) {
+        publicIpCache = { ip, at: now };
+        return ip;
+      }
+    } catch {
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return publicIpCache.ip || '';
+}
+
 function composeXTweet(post) {
   const tags = (post.hashtags || [])
     .map((h) => '#' + String(h).replace(/^#+/, '').trim())
@@ -362,7 +402,7 @@ async function handleApi(req, res, url) {
     });
   }
 
-  // ---- network（局域网手机访问地址） ----
+  // ---- network（局域网 / 公网手机访问地址） ----
   if (pathname === '/api/network' && method === 'GET') {
     const urls = [];
     const ifaces = os.networkInterfaces();
@@ -376,14 +416,28 @@ async function handleApi(req, res, url) {
       const score = (u) => (/\/\/192\.168\./.test(u) ? 0 : /\/\/10\./.test(u) ? 1 : /\/\/172\.(1[6-9]|2\d|3[01])\./.test(u) ? 2 : 3);
       return score(a) - score(b);
     });
-    return sendJson(res, 200, { port: PORT, urls });
+    let publicIp = '';
+    try {
+      publicIp = await getPublicIp(url.searchParams.get('refresh') === '1');
+    } catch {}
+    return sendJson(res, 200, {
+      port: PORT,
+      urls,
+      publicIp,
+      publicUrls: publicIp ? [`http://${publicIp}:${PORT}`] : []
+    });
   }
 
-  // ---- plan（周内容计划，周日-周六） ----
+  // ---- plan（内容计划，周日-周六） ----
   if (pathname === '/api/plan' && method === 'GET') {
     const brand = url.searchParams.get('brand') || '';
     const date = url.searchParams.get('date') || '';
     const weekStartRaw = url.searchParams.get('weekStart') || '';
+    const from = url.searchParams.get('from') || '';
+    const to = url.searchParams.get('to') || '';
+    if (from || to) {
+      return sendJson(res, 200, { from, to, plans: db.listPlans({ brand, from, to }) });
+    }
     if (date) {
       return sendJson(res, 200, { plans: db.listPlans({ date, brand }), date });
     }
@@ -409,29 +463,53 @@ async function handleApi(req, res, url) {
     const body = await readJson(req);
     const brand = db.getBrand(body.brandId);
     if (!brand) return sendJson(res, 400, { error: '请选择账号' });
-    const weekStart = weekStartOf(body.weekStart || new Date().toISOString().slice(0, 10));
-    const dates = weekDatesOf(weekStart);
+    const startWeek = weekStartOf(body.weekStart || new Date().toISOString().slice(0, 10));
+    const weeks = Math.min(12, Math.max(1, Math.round(Number(body.weeks) || 1)));
     const freq = ai.getWeeklyFreq(brand);
-    const slots = ai.buildSlots(dates, freq);
-    if (!slots.length) {
-      return sendJson(res, 400, { error: '这个账号每周条数都是 0，请先把至少一个平台的每周条数设为 1 以上' });
-    }
-    const topics = db
+    const topicsPool = db
       .listItems({ brand: brand.id, type: 'topic' })
-      .filter((it) => !it.used)
-      .slice(0, 30);
-    let result;
-    try {
-      result = await ai.generatePlan({ brand, weekStart, dates, slots, topics });
-    } catch (e) {
-      return sendJson(res, 502, { error: e.message || '生成计划失败' });
+      .filter((it) => !it.used);
+    const usedTopicIds = new Set();
+    const generated = [];
+    let source = 'ai';
+    for (let i = 0; i < weeks; i++) {
+      const ws = addDaysStr(startWeek, i * 7);
+      const dates = weekDatesOf(ws);
+      const slots = ai.buildSlots(dates, freq);
+      if (!slots.length) {
+        return sendJson(res, 400, { error: '这个账号每周条数都是 0，请先把至少一个平台的每周条数设为 1 以上' });
+      }
+      const topics = topicsPool.filter((it) => !usedTopicIds.has(it.id)).slice(0, 30);
+      let result;
+      try {
+        result = await ai.generatePlan({ brand, weekStart: ws, dates, slots, topics });
+      } catch (e) {
+        return sendJson(res, 502, { error: e.message || '生成计划失败' });
+      }
+      if (result.source === 'template') source = 'template';
+      for (const it of result.items) {
+        if (it.source === 'topic' && it.topic_id) usedTopicIds.add(it.topic_id);
+      }
+      generated.push({ weekStart: ws, dates, result });
     }
-    db.replacePlanWeek(weekStart, brand.id, result.items);
-    for (const it of result.items) {
-      if (it.source === 'topic' && it.topic_id) db.updateItem(it.topic_id, { used: true });
+    for (const g of generated) {
+      db.replacePlanWeek(g.weekStart, brand.id, g.result.items);
+      for (const it of g.result.items) {
+        if (it.source === 'topic' && it.topic_id) db.updateItem(it.topic_id, { used: true });
+      }
     }
-    const plans = db.listPlans({ weekStart, brand: brand.id });
-    return sendJson(res, 200, { weekStart, dates, source: result.source, plans });
+    const last = generated[generated.length - 1];
+    const to = addDaysStr(last.weekStart, 6);
+    const plans = db.listPlans({ from: startWeek, to, brand: brand.id });
+    return sendJson(res, 200, {
+      weekStart: startWeek,
+      weeks,
+      dates: last.dates,
+      from: startWeek,
+      to,
+      source,
+      plans
+    });
   }
   m = /^\/api\/plan\/(\d+)$/.exec(pathname);
   if (m && method === 'PUT') {

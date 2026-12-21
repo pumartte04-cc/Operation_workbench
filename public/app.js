@@ -462,6 +462,22 @@ document.addEventListener('click', (e) => {
   if (!e.target.closest('.cs')) closeAllCustomSelects();
 });
 
+/* 单行输入框内容过长时，支持鼠标滚轮左右滑动查看完整内容 */
+document.addEventListener(
+  'wheel',
+  (e) => {
+    const el = e.target.closest && e.target.closest('input.input');
+    if (!el || el.scrollWidth <= el.clientWidth) return;
+    const type = (el.type || 'text').toLowerCase();
+    if (['number', 'date', 'color', 'checkbox', 'radio', 'file', 'password'].includes(type)) return;
+    const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+    if (!delta) return;
+    el.scrollLeft += delta;
+    e.preventDefault();
+  },
+  { passive: false }
+);
+
 /* ---------------- 主题切换（暗色默认，可切浅色） ---------------- */
 
 function applyTheme(theme) {
@@ -483,54 +499,153 @@ function initThemeToggle() {
   });
 }
 
-/* ---------------- 手机访问（局域网地址 + 二维码） ---------------- */
+/* ---------------- 手机访问（公网 / 内网地址 + 二维码） ---------------- */
+
+function buildPhoneUrl(host, port) {
+  let h = String(host || '').trim().replace(/\/+$/, '');
+  if (!h) return '';
+  const hadProto = /^https?:\/\//i.test(h);
+  if (!hadProto) h = 'http://' + h;
+  try {
+    const u = new URL(h);
+    if (!u.port && (u.protocol === 'http:' || !hadProto)) u.port = String(port);
+    return u.toString().replace(/\/$/, '');
+  } catch {
+    return h;
+  }
+}
 
 async function openPhoneModal() {
-  let data = { urls: [], port: 5178 };
+  let data = { urls: [], port: 5178, publicIp: '' };
   try {
     data = await api('/api/network');
   } catch {}
-  const url = (data.urls || [])[0] || '';
-  const body = url
-    ? `<div class="phone-qr" id="phone-qr"></div>
-       <div class="phone-url">${esc(url)}</div>
-       <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
-         <button class="btn btn-primary btn-sm" id="ph-copy" type="button">复制地址</button>
-         <a class="btn btn-ghost btn-sm" href="${esc(url)}/#/quick" target="_blank" rel="noopener">在电脑上预览手机版</a>
-       </div>
-       <ol class="phone-steps">
-         <li>手机和电脑连接同一个 Wi-Fi。</li>
-         <li>用手机相机或微信扫一扫二维码，或在手机浏览器直接输入上面的地址。</li>
-         <li>打开后在浏览器菜单选「添加到主屏幕」，以后像 App 一样一点就开。</li>
-         <li>电脑上的工作台要保持运行；Windows 首次弹出防火墙提示时，勾选「专用网络」并允许访问。</li>
-       </ol>`
-    : `<div class="error-box" style="text-align:left">没有检测到局域网地址。请确认电脑已连接 Wi-Fi 或网线后重启工作台。</div>
-       <div class="hint">也可以打开命令提示符输入 <code>ipconfig</code> 查看 IPv4 地址，再用手机访问 http://电脑IP:${esc(data.port || 5178)}</div>`;
+  const port = data.port || 5178;
+  let customHost = '';
+  try {
+    customHost = localStorage.getItem('sunhwa:publicHost') || '';
+  } catch {}
+  let scope = 'public';
+  let publicHost = customHost || data.publicIp || '';
+  const lanUrls = data.urls || [];
 
   const backdrop = openModal(`
   <div class="modal-backdrop">
-    <div class="modal phone-modal">
+    <div class="modal phone-modal" style="max-width:540px">
       <div class="modal-head"><h2>手机访问工作台</h2><button class="modal-close" type="button">✕</button></div>
-      ${body}
+      <div class="seg phone-scope" id="ph-scope">
+        <button type="button" data-scope="public">公网地址</button>
+        <button type="button" data-scope="lan">内网地址</button>
+      </div>
+      <div id="ph-content"></div>
     </div>
   </div>`);
-  if (!url) return;
-  const qrEl = backdrop.querySelector('#phone-qr');
-  if (qrEl && window.QRCode) {
-    try {
-      new QRCode(qrEl, {
-        text: url,
-        width: 168,
-        height: 168,
-        colorDark: '#141118',
-        colorLight: '#ffffff',
-        correctLevel: QRCode.CorrectLevel.M
-      });
-    } catch {
-      qrEl.remove();
+  const content = backdrop.querySelector('#ph-content');
+  const scopeBtns = [...backdrop.querySelectorAll('#ph-scope button')];
+
+  const renderPhone = () => {
+    scopeBtns.forEach((b) => b.classList.toggle('active', b.dataset.scope === scope));
+    const isPublic = scope === 'public';
+    const url = isPublic ? buildPhoneUrl(publicHost, port) : lanUrls[0] || '';
+    let body = '';
+    if (isPublic) {
+      body += `<div class="phone-public-row">
+        <input class="input sm" id="ph-public-host" value="${esc(publicHost)}" placeholder="公网 IP 或域名，例如 your.domain.com">
+        <button class="btn btn-ghost btn-sm" id="ph-refresh-public" type="button">刷新公网 IP</button>
+      </div>`;
     }
-  }
-  backdrop.querySelector('#ph-copy').addEventListener('click', () => copyText(url));
+    if (url) {
+      body += `<div class="phone-qr" id="phone-qr"></div>
+        <div class="phone-url">${esc(url)}</div>
+        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
+          <button class="btn btn-primary btn-sm" id="ph-copy" type="button">复制地址</button>
+          <a class="btn btn-ghost btn-sm" href="${esc(url)}/#/quick" target="_blank" rel="noopener">在电脑上预览手机版</a>
+        </div>`;
+    } else if (isPublic) {
+      body += `<div class="error-box" style="text-align:left">还没有获取到公网 IP。可以点「刷新公网 IP」，或手动填写你的公网 IP / 域名。</div>`;
+    } else {
+      body += `<div class="error-box" style="text-align:left">没有检测到局域网地址。请确认电脑已连接 Wi-Fi 或网线后重启工作台。</div>
+        <div class="hint">也可以打开命令提示符输入 <code>ipconfig</code> 查看 IPv4 地址，再用手机访问 http://电脑IP:${esc(port)}</div>`;
+    }
+    if (isPublic) {
+      body += `<ol class="phone-steps">
+        <li>手机用流量或其他网络扫码，或在手机浏览器输入上方地址。</li>
+        <li>公网访问需要把路由器的 ${esc(port)} 端口映射到这台电脑，或使用内网穿透 / 反向代理域名。</li>
+        <li>如果自动检测到公网 IP 仍打不开，请检查端口映射和电脑防火墙设置。</li>
+        <li>公网暴露有安全风险：建议只在需要时开启，用完关闭端口映射，不要发给不信任的人。</li>
+      </ol>
+      <div class="phone-note">公网 IP 是运行时实时检测的，不会写入代码仓库。自动检测失败时，可以在上方手动填写公网 IP 或域名（只保存在本机浏览器）。</div>`;
+    } else {
+      body += `<ol class="phone-steps">
+        <li>手机和电脑连接同一个 Wi-Fi。</li>
+        <li>用手机相机或微信扫一扫二维码，或在手机浏览器直接输入上面的地址。</li>
+        <li>打开后在浏览器菜单选「添加到主屏幕」，以后像 App 一样一点就开。</li>
+        <li>电脑上的工作台要保持运行；Windows 首次弹出防火墙提示时，勾选「专用网络」并允许访问。</li>
+      </ol>`;
+    }
+    content.innerHTML = body;
+
+    const input = content.querySelector('#ph-public-host');
+    if (input) {
+      input.addEventListener('change', () => {
+        publicHost = input.value.trim();
+        try {
+          localStorage.setItem('sunhwa:publicHost', publicHost);
+        } catch {}
+        renderPhone();
+      });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') input.blur();
+      });
+    }
+    const refreshBtn = content.querySelector('#ph-refresh-public');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', async () => {
+        refreshBtn.disabled = true;
+        refreshBtn.textContent = '正在获取…';
+        try {
+          const res = await api('/api/network?refresh=1');
+          if (res.publicIp) {
+            publicHost = res.publicIp;
+            try {
+              localStorage.setItem('sunhwa:publicHost', publicHost);
+            } catch {}
+            toast('已获取公网 IP：' + res.publicIp);
+          } else {
+            toast('公网 IP 获取失败，请检查网络或手动填写', 'err');
+          }
+        } catch (e) {
+          toast(e.message || '公网 IP 获取失败', 'err');
+        }
+        renderPhone();
+      });
+    }
+    const qrEl = content.querySelector('#phone-qr');
+    if (qrEl && window.QRCode && url) {
+      try {
+        new QRCode(qrEl, {
+          text: url,
+          width: 168,
+          height: 168,
+          colorDark: '#141118',
+          colorLight: '#ffffff',
+          correctLevel: QRCode.CorrectLevel.M
+        });
+      } catch {
+        qrEl.remove();
+      }
+    }
+    const copyBtn = content.querySelector('#ph-copy');
+    if (copyBtn) copyBtn.addEventListener('click', () => copyText(url));
+  };
+
+  scopeBtns.forEach((b) => {
+    b.addEventListener('click', () => {
+      scope = b.dataset.scope;
+      renderPhone();
+    });
+  });
+  renderPhone();
 }
 
 function dataUrlToBlob(dataUrl) {
@@ -734,8 +849,8 @@ function postCardHtml(p) {
       <summary>配图文案 / 配图建议 / 选题说明</summary>
       <div class="post-extra-body">
         <div class="form-grid">
-          <div class="field"><label>卡片标题</label><input class="input sm" data-field="image_text.title" value="${esc(it.title || '')}"></div>
-          <div class="field"><label>配图建议</label><input class="input sm" data-field="image_idea" value="${esc(p.image_idea || '')}"></div>
+          <div class="field field-eq"><label>卡片标题</label><input class="input sm" data-field="image_text.title" value="${esc(it.title || '')}"></div>
+          <div class="field field-eq"><label>配图建议</label><textarea class="textarea sm" rows="2" data-field="image_idea" placeholder="配图建议">${esc(p.image_idea || '')}</textarea></div>
         </div>
         <div class="field"><label>卡片要点（每行一条）</label><textarea class="textarea" rows="3" data-field="image_text.points">${esc((it.points || []).join('\n'))}</textarea></div>
       </div>
@@ -864,14 +979,16 @@ function bindPostCards(container, list) {
 
 function planBriefText(plan, brand) {
   const zh = brand?.language !== 'en';
-  if (zh) return `选题：${plan.topic}${plan.angle ? '\n角度：' + plan.angle : ''}`;
-  return `Topic: ${plan.topic}${plan.angle ? '\nAngle: ' + plan.angle : ''}`;
+  if (zh) {
+    return `选题：${plan.topic}${plan.pillar ? `\n栏目：${plan.pillar}` : ''}${plan.angle ? '\n切入角度：' + plan.angle : ''}\n请结合我的真实经历和业务细节来写，给出具体场景、步骤或案例，不要写成泛泛的观点文。`;
+  }
+  return `Topic: ${plan.topic}${plan.pillar ? `\nPillar: ${plan.pillar}` : ''}${plan.angle ? '\nAngle: ' + plan.angle : ''}\nUse concrete details, a real scene or practical steps instead of generic advice.`;
 }
 
 function todayPlanHtml(plans) {
   if (!plans || !plans.length) return '';
   return `<div class="today-plan card">
-    <div class="today-plan-head"><span>今日计划</span><a href="#/plan" class="hint" style="text-decoration:none">查看周计划 →</a></div>
+    <div class="today-plan-head"><span>今日计划</span><a href="#/plan" class="hint" style="text-decoration:none">查看内容计划 →</a></div>
     ${plans
       .map(
         (pl) => `<div class="today-plan-row">
@@ -1142,11 +1259,19 @@ async function generateToday() {
   }
 }
 
-/* ---------------- 内容计划（周计划，周日-周六） ---------------- */
+/* ---------------- 内容计划（按月展示，按周生成建议） ---------------- */
 
 const DEFAULT_FREQ = { xiaohongshu: 5, instagram: 3, x: 5, tiktok: 3 };
 const PLAN_SOURCES = { ai: 'AI', topic: '选题库', template: '模板', manual: '手动' };
-const planState = { weekStart: null, brandId: null, plans: [], dates: [], generating: false };
+const planState = {
+  month: null, // YYYY-MM
+  brandId: null,
+  plans: [],
+  gridDates: [],
+  generating: false,
+  genStart: null, // 生成起始日期 YYYY-MM-DD
+  genWeeks: 1
+};
 
 function getBrandFreq(brand) {
   const freq = {};
@@ -1156,8 +1281,27 @@ function getBrandFreq(brand) {
   }
   return freq;
 }
+function monthLabelOf(ym) {
+  const [y, m] = String(ym || '').split('-').map(Number);
+  return `${y}年${m}月`;
+}
 function planWeekRangeText(weekStart) {
   return `${weekStart.slice(5)} ~ ${addDaysStr(weekStart, 6).slice(5)}`;
+}
+function addMonthsStr(ym, delta) {
+  const [y, m] = String(ym || '').split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1 + delta, 1)).toISOString().slice(0, 7);
+}
+function monthGridOf(ym) {
+  const [y, m] = String(ym || '').split('-').map(Number);
+  const first = `${ym}-01`;
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const last = `${ym}-${String(lastDay).padStart(2, '0')}`;
+  const start = weekStartOf(first);
+  const end = addDaysStr(weekStartOf(last), 6);
+  const dates = [];
+  for (let d = start; d <= end; d = addDaysStr(d, 1)) dates.push(d);
+  return { start, end, dates };
 }
 function planCardHtml(pl) {
   return `<article class="plan-card" draggable="true" data-id="${pl.id}">
@@ -1180,29 +1324,30 @@ async function viewPlan(main) {
   const brand = state.brands.find((b) => b.id === planState.brandId) || state.brands[0];
   if (!brand) return;
   planState.brandId = brand.id;
-  if (!planState.weekStart) planState.weekStart = weekStartOf(localDate());
-  planState.weekStart = weekStartOf(planState.weekStart);
-  const weekStart = planState.weekStart;
-  const dates = weekDatesOf(weekStart);
-  const { plans } = await api(`/api/plan?weekStart=${weekStart}&brand=${encodeURIComponent(brand.id)}`);
-  planState.plans = plans;
-  planState.dates = dates;
   const today = localDate();
-  const currentWeek = weekStartOf(today);
+  if (!planState.month) planState.month = today.slice(0, 7);
+  if (!planState.genStart) planState.genStart = today;
+  const { start, end, dates } = monthGridOf(planState.month);
+  const { plans } = await api(`/api/plan?from=${start}&to=${end}&brand=${encodeURIComponent(brand.id)}`);
+  planState.plans = plans;
+  planState.gridDates = dates;
+  const isCurrentMonth = planState.month === today.slice(0, 7);
   const freq = getBrandFreq(brand);
   const total = Object.values(freq).reduce((a, b) => a + b, 0);
+  const monthCount = plans.filter((p) => String(p.date || '').startsWith(planState.month)).length;
+  const addDefaultDate = today.startsWith(planState.month) ? today : `${planState.month}-01`;
 
   main.innerHTML = `
   <div class="page-head">
     <div>
       <h1>内容计划</h1>
-      <p class="sub">每周从周日开始规划：选题库优先、AI 补位；卡片可拖动换天，也可随时编辑、增删。</p>
+      <p class="sub">按月查看，每周日到周六为一个规划周期；AI 按周生成建议，可调整生成时长（默认 1 周），卡片可拖动换天、随时编辑增删。</p>
     </div>
     <div class="week-nav">
-      <button class="btn btn-ghost btn-sm" id="pl-prev" type="button" aria-label="上一周">‹ 上一周</button>
-      <span class="week-label mono">${esc(planWeekRangeText(weekStart))}${weekStart === currentWeek ? ' · 本周' : ''}</span>
-      <button class="btn btn-ghost btn-sm" id="pl-next" type="button" aria-label="下一周">下一周 ›</button>
-      ${weekStart !== currentWeek ? '<button class="btn btn-soft btn-sm" id="pl-today" type="button">回到本周</button>' : ''}
+      <button class="btn btn-ghost btn-sm" id="pl-prev" type="button" aria-label="上一月">‹ 上一月</button>
+      <span class="week-label mono">${esc(monthLabelOf(planState.month))}${isCurrentMonth ? ' · 本月' : ''}</span>
+      <button class="btn btn-ghost btn-sm" id="pl-next" type="button" aria-label="下一月">下一月 ›</button>
+      ${!isCurrentMonth ? '<button class="btn btn-soft btn-sm" id="pl-today" type="button">回到本月</button>' : ''}
     </div>
   </div>
   <div class="plan-top card">
@@ -1220,46 +1365,64 @@ async function viewPlan(main) {
       <span class="hint" id="pl-freq-total">合计 ${total} 条 / 周</span>
     </div>
     <div class="plan-actions">
-      <button class="btn btn-primary" id="pl-generate" type="button" ${planState.generating ? 'disabled' : ''}>${planState.generating ? '正在规划本周…' : 'AI 生成本周计划'}</button>
+      <div class="plan-gen-controls">
+        <span class="freq-label">AI 生成建议</span>
+        <label class="hint" for="pl-gen-start">从</label>
+        <input class="input sm" type="date" id="pl-gen-start" value="${esc(planState.genStart)}" aria-label="生成起始日期">
+        <label class="hint" for="pl-gen-weeks">起，连续</label>
+        <input class="input sm freq-input" type="number" id="pl-gen-weeks" min="1" max="12" step="1" value="${esc(planState.genWeeks)}" aria-label="生成时长（周）">
+        <span class="hint">周</span>
+      </div>
       <button class="btn btn-ghost" id="pl-add" type="button">＋ 添加一条</button>
       <a class="btn btn-ghost" href="#/library" style="text-decoration:none">选题库 / 素材库</a>
-      <span class="hint">${planState.plans.length ? `本周已有 ${planState.plans.length} 条计划` : '本周还没有计划，先设置每周条数再生成'}</span>
+      <span class="hint">${monthCount ? `本月已有 ${monthCount} 条计划` : '本月还没有计划，可设置起始日期和生成周数后生成'}</span>
+      <button class="btn btn-primary plan-gen-btn" id="pl-generate" type="button" ${planState.generating ? 'disabled' : ''}>${planState.generating ? '正在生成计划…' : 'AI 生成计划'}</button>
     </div>
   </div>
-  <div class="week-grid" id="pl-grid">
-    ${dates
-      .map((d) => {
-        const list = plans.filter((p) => p.date === d);
-        const isToday = d === today;
-        return `<div class="day-col ${isToday ? 'is-today' : ''}" data-date="${d}">
-        <div class="day-head">
-          <span class="day-name">${weekdayOf(d)}${isToday ? ' · 今天' : ''}</span>
-          <span class="day-right"><span class="day-date mono">${d.slice(5)}</span><button class="day-add" type="button" data-add-day="${d}" aria-label="在这一天添加计划">＋</button></span>
-        </div>
-        <div class="day-list">
-          ${list.length ? list.map(planCardHtml).join('') : '<div class="day-empty">拖到这里</div>'}
-        </div>
-      </div>`;
-      })
-      .join('')}
+  <div class="month-scroll">
+    <div class="month-inner">
+      <div class="month-weekdays">${WEEKDAY_NAMES.map((d) => `<div>${d}</div>`).join('')}</div>
+      <div class="week-grid month-grid" id="pl-grid">
+        ${dates
+          .map((d) => {
+            const list = plans.filter((p) => p.date === d);
+            const isToday = d === today;
+            const isOther = d.slice(0, 7) !== planState.month;
+            const dayNum = Number(d.slice(8));
+            const dayLabel = isOther ? `${Number(d.slice(5, 7))}/${dayNum}` : `${dayNum}日`;
+            return `<div class="day-col month-cell ${isToday ? 'is-today' : ''} ${isOther ? 'is-other' : ''}" data-date="${d}">
+            <div class="day-head">
+              <span class="day-name">${dayLabel}${isToday ? ' · 今天' : ''}</span>
+              <span class="day-right"><button class="day-add" type="button" data-add-day="${d}" aria-label="在这一天添加计划">＋</button></span>
+            </div>
+            <div class="day-list">
+              ${list.length ? list.map(planCardHtml).join('') : '<div class="day-empty">拖到这里</div>'}
+            </div>
+          </div>`;
+          })
+          .join('')}
+      </div>
+    </div>
   </div>`;
 
-  bindPlanEvents(main, brand);
+  bindPlanEvents(main, brand, addDefaultDate);
 }
 
-function bindPlanEvents(main, brand) {
-  main.querySelector('#pl-prev').addEventListener('click', () => {
-    planState.weekStart = addDaysStr(planState.weekStart, -7);
+function bindPlanEvents(main, brand, addDefaultDate) {
+  const goMonth = (delta) => {
+    planState.month = addMonthsStr(planState.month, delta);
+    const t = localDate();
+    planState.genStart = t.slice(0, 7) === planState.month ? t : `${planState.month}-01`;
     render();
-  });
-  main.querySelector('#pl-next').addEventListener('click', () => {
-    planState.weekStart = addDaysStr(planState.weekStart, 7);
-    render();
-  });
+  };
+  main.querySelector('#pl-prev').addEventListener('click', () => goMonth(-1));
+  main.querySelector('#pl-next').addEventListener('click', () => goMonth(1));
   const todayBtn = main.querySelector('#pl-today');
   if (todayBtn) {
     todayBtn.addEventListener('click', () => {
-      planState.weekStart = weekStartOf(localDate());
+      const t = localDate();
+      planState.month = t.slice(0, 7);
+      planState.genStart = t;
       render();
     });
   }
@@ -1295,18 +1458,48 @@ function bindPlanEvents(main, brand) {
     });
   });
 
+  // 生成起始日期 / 生成时长（周）
+  const genStartEl = main.querySelector('#pl-gen-start');
+  const genWeeksEl = main.querySelector('#pl-gen-weeks');
+  if (genStartEl) {
+    genStartEl.addEventListener('change', () => {
+      planState.genStart = genStartEl.value || localDate();
+    });
+  }
+  if (genWeeksEl) {
+    genWeeksEl.addEventListener('change', () => {
+      let w = Math.round(Number(genWeeksEl.value) || 1);
+      w = Math.max(1, Math.min(12, w));
+      planState.genWeeks = w;
+      genWeeksEl.value = w;
+    });
+  }
+
   main.querySelector('#pl-generate').addEventListener('click', async () => {
     if (planState.generating) return;
+    if (genStartEl && genStartEl.value) planState.genStart = genStartEl.value;
+    if (genWeeksEl) {
+      let w = Math.round(Number(genWeeksEl.value) || 1);
+      w = Math.max(1, Math.min(12, w));
+      planState.genWeeks = w;
+      genWeeksEl.value = w;
+    }
+    if (!planState.genStart) planState.genStart = localDate();
     planState.generating = true;
     render();
     try {
       const res = await api('/api/plan/generate', {
         method: 'POST',
-        body: { brandId: brand.id, weekStart: planState.weekStart }
+        body: { brandId: brand.id, weekStart: planState.genStart, weeks: planState.genWeeks }
       });
       planState.plans = res.plans || [];
       planState.generating = false;
-      toast(res.source === 'template' ? '未配置 AI，已生成模板周计划' : `已生成 ${planState.plans.length} 条周计划`);
+      if (res.weekStart) {
+        planState.genStart = res.weekStart;
+        planState.month = res.weekStart.slice(0, 7);
+      }
+      const weeks = res.weeks || 1;
+      toast(res.source === 'template' ? `未配置 AI，已生成 ${weeks} 周模板计划` : `已生成 ${weeks} 周计划，共 ${planState.plans.length} 条`);
       render();
     } catch (e) {
       planState.generating = false;
@@ -1315,7 +1508,7 @@ function bindPlanEvents(main, brand) {
     }
   });
 
-  main.querySelector('#pl-add').addEventListener('click', () => openPlanEditModal(null, brand, localDate()));
+  main.querySelector('#pl-add').addEventListener('click', () => openPlanEditModal(null, brand, addDefaultDate || localDate()));
 
   main.querySelectorAll('[data-add-day]').forEach((btn) => {
     btn.addEventListener('click', (e) => {
@@ -1456,7 +1649,7 @@ function openPlanEditModal(plan, brand, defaultDate) {
       else await api(`/api/plan/${plan.id}`, { method: 'PUT', body });
       closeModal();
       toast(isNew ? '已添加计划' : '计划已更新');
-      planState.weekStart = weekStartOf(body.date);
+      planState.month = String(body.date || '').slice(0, 7) || planState.month;
       render();
     } catch (e) {
       toast(e.message, 'err');
@@ -2028,8 +2221,8 @@ function openPostEditModal(post, onSaved) {
         <div class="field"><label>正文</label><textarea class="textarea" id="pe-body" rows="10">${esc(post.body)}</textarea></div>
         <div class="field"><label>标签（# 开头，空格分隔）</label><input class="input" id="pe-tags" value="${esc(formatHashtags(post.hashtags || []))}"></div>
         <div class="form-grid">
-          <div class="field"><label>卡片标题</label><input class="input" id="pe-imgtitle" value="${esc(it.title || '')}"></div>
-          <div class="field"><label>配图建议</label><input class="input" id="pe-imgidea" value="${esc(post.image_idea || '')}"></div>
+          <div class="field field-eq"><label>卡片标题</label><input class="input" id="pe-imgtitle" value="${esc(it.title || '')}"></div>
+          <div class="field field-eq"><label>配图建议</label><textarea class="textarea" id="pe-imgidea" rows="2">${esc(post.image_idea || '')}</textarea></div>
         </div>
         <div class="field"><label>卡片要点（每行一条）</label><textarea class="textarea" id="pe-imgpoints" rows="3">${esc((it.points || []).join('\n'))}</textarea></div>
         <div class="form-grid-3">
@@ -2729,7 +2922,7 @@ async function openLeadModal(lead, defaults = {}) {
             </select>
           </div>
         </div>
-        <div class="field"><label>来源内容 / 说明</label><input class="input" id="ld-source" value="${esc(cur.source_content || '')}" placeholder="例如：小红书《裸辞创业日常》评论区咨询"></div>
+        <div class="field"><label>来源内容 / 说明</label><textarea class="textarea" id="ld-source" rows="2" placeholder="例如：小红书《裸辞创业日常》评论区咨询">${esc(cur.source_content || '')}</textarea></div>
         <div class="field"><label>需求</label><textarea class="textarea" id="ld-need" rows="3" placeholder="客户想做什么、预算、时间…">${esc(cur.need || '')}</textarea></div>
         <div class="form-grid">
           <div class="field"><label>状态</label>
@@ -3217,7 +3410,7 @@ function openBrandAddModal(opts = {}) {
           <div class="field"><label>绝对避免（每行一条）</label><textarea class="textarea" id="ba-donts" rows="4" placeholder="不要硬广&#10;不要夸大承诺"></textarea></div>
         </div>
         <div class="field"><label>内容栏目（每行一条，格式：名称：描述）</label><textarea class="textarea" id="ba-pillars" rows="3" placeholder="日常分享：分享真实的工作与生活"></textarea></div>
-        <div class="field"><label>转化引导 CTA</label><input class="input" id="ba-cta"></div>
+        <div class="field"><label>转化引导 CTA</label><textarea class="textarea" id="ba-cta" rows="2"></textarea></div>
         <div class="field"><label>语气参考样例（贴一段你最满意的历史内容）</label><textarea class="textarea" id="ba-sample" rows="3"></textarea></div>
         <div class="hint">创建后可以在「品牌人设」页继续完善配图配色等设置。</div>
         <div class="modal-actions">
